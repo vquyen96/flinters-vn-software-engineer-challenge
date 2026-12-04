@@ -8,8 +8,8 @@ rows), aggregates it by `campaign_id` and writes two reports:
   excluding campaigns with zero conversions
 
 The file is streamed, so memory does not grow with its size. It is split into byte ranges that
-are processed in parallel. On a 6-core desktop the full file takes **{{T8}} s with 8 workers**
-and **{{T1}} s with one**, with a peak of **~18 MiB per process**. The runtime uses only the
+are processed in parallel. On a 6-core desktop the full file takes **15.0 s with 8 workers**
+and **64.7 s with one**, with a peak of **~18 MiB per process**. The runtime uses only the
 Python standard library.
 
 The result files for `ad_data.csv` are committed in [`results/`](results/).
@@ -43,7 +43,7 @@ Progress and problems go to stderr, for example:
 INFO read 26843544 data lines: 26843544 valid, 0 malformed, 0 blank; 50 campaigns
 INFO wrote results/top10_ctr.csv
 INFO wrote results/top10_cpa.csv
-INFO finished in {{T12}}s
+INFO finished in 15.08s
 ```
 
 Skipped rows are counted by reason, and the first five are logged with their line numbers.
@@ -68,7 +68,9 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ad-aggregator \
 
 `--user` lets the container write `results/` as you on Linux. On Windows (PowerShell, Docker
 Desktop) leave it out and use `-v "${PWD}:/work"`. If the container is given a CPU limit, also
-pass `--workers`, because Python 3.12 counts the host's CPUs.
+pass `--workers`, because Python 3.12 counts the host's CPUs. With Docker Desktop on the
+benchmark machine the full file took about 25 s, against 15 s natively, because reading a
+bind-mounted Windows folder is slower.
 
 ### Tests and linting
 
@@ -95,15 +97,21 @@ Both files have the columns
 
 ## Results on `ad_data.csv`
 
-Machine: {{MACHINE}}.
+Machine: Intel Core i5-10400 (6 physical / 12 logical cores), 15.9 GiB RAM, Windows 10, CPython 3.12.10.
 
 Each configuration was run 3 times after one warm-up run, so the file was in the OS cache.
 Time is wall clock for the whole command, including interpreter start-up. Memory is the peak
 resident set size of the whole process tree (main process plus workers), sampled every 50 ms.
 All 15 runs produced byte-identical reports. Full log:
-[`benchmarks/{{LOG}}`](benchmarks/{{LOG}}).
+[`benchmarks/benchmark-20261204-170952.md`](benchmarks/benchmark-20261204-170952.md).
 
-{{TABLE}}
+| `--workers` | median time (s) | min–max (s) | speedup | peak memory, process tree (MiB) | peak memory, largest process (MiB) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 64.70 | 64.08–65.81 | 1.00× | 20.7 | 17.4 |
+| 2 | 33.69 | 33.39–34.53 | 1.92× | 56.0 | 17.8 |
+| 4 | 19.02 | 18.21–20.60 | 3.40× | 90.8 | 17.9 |
+| 8 | **15.02** | 14.88–15.04 | 4.31× | 160.6 | 18.0 |
+| 12 (default here) | 15.08 | 14.89–19.51 | 4.29× | 230.1 | 18.0 |
 
 Reproduce with:
 
@@ -113,9 +121,9 @@ python -m scripts.benchmark --input ad_data.csv --workers 1 2 4 8 12 --repeat 3
 
 ### Choosing `--workers`
 
-Speed grows almost linearly up to 4 workers and flattens at 8: the machine has 6 physical
+Speed scales well up to 4 workers and flattens at 8: the machine has 6 physical
 cores, and hyper-threading adds little to CPU-bound Python. Each worker holds a fixed ~18 MiB,
-so 12 workers cost about {{EXTRA}} MiB more than 8 for the same time. **Set `--workers` to the
+so 12 workers cost about 70 MiB more than 8 for the same time. **Set `--workers` to the
 number of physical cores.** The default stays `os.cpu_count()` (logical cores) because the
 standard library cannot count physical cores portably; on this machine the default is only
 memory-wasteful, not slower.
@@ -148,13 +156,20 @@ could be faster, but the parallel standard-library version is fast enough and ea
 **Profile and why the hot loop was not optimized further.** Single process, first 3 million
 lines, cumulative cost of each step (best of 3):
 
-{{PROFILE}}
+| Step (cumulative) | ns per line | Share |
+|---|---:|---:|
+| Read the line | 177 | 7% |
+| + strip line ending, split on commas | 427 | 10% |
+| + quote, column-count and digit checks | 988 | 23% |
+| + convert numbers (`int`, `parse_cents`) | 1793 | 33% |
+| + dictionary lookup and adding to the totals | 2455 | 27% |
+| `aggregate_range` as shipped | 2436 | |
 
 Reading the file is cheap. Most of the time goes to CPython's per-line work: function calls,
 `int()` and small objects. A version that inlines the whole loop and matches each line with
 one compiled regex (falling back to the normal parser for lines the regex rejects) gives the
-same results and is {{REGEX}} faster. It was not adopted. It turns several small, separately
-tested functions into one long loop. It also saves only about {{SAVED}} s with 8 workers,
+same results and is about 7% faster. It was not adopted. It turns several small, separately
+tested functions into one long loop. It also saves only about 1 s with 8 workers,
 where adding processes is the lever that matters.
 
 **Columns by name.** The header is parsed with the `csv` module, so quoted column names and a
@@ -223,4 +238,4 @@ tests/                   pytest suite
 results/                 reports for ad_data.csv
 ```
 
-Code generated with Claude Code; the prompts are in [`PROMPTS.md`](PROMPTS.md).
+Built with Claude Code; the prompts are in [`PROMPTS.md`](PROMPTS.md).
