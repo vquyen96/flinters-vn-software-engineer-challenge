@@ -76,7 +76,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=1, help="unrecorded runs to warm caches")
     parser.add_argument("--interval", type=float, default=0.05, help="memory sampling period")
     parser.add_argument("--log-dir", type=Path, default=PROJECT_ROOT / "benchmarks")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    return args
 
 
 def measure(
@@ -147,7 +150,7 @@ def render_log(args: argparse.Namespace, results: list[RunResult], now: datetime
         f"# Benchmark {now:%Y-%m-%d %H:%M %z}",
         _setup_section(args),
         _machine_section(),
-        _summary_section(results),
+        summary_section(results),
         _runs_section(results),
     ]
     return "\n\n".join(sections) + "\n"
@@ -164,6 +167,8 @@ def _setup_section(args: argparse.Namespace) -> str:
             f"- Runs per worker count: {args.repeat}, unrecorded warm-up runs: {args.warmup}",
             f"- Memory sampling interval: {args.interval * 1000:.0f} ms",
             "- Time is wall-clock for the whole command, interpreter start-up included.",
+            "- On Windows a venv's python.exe is a launcher that runs the real interpreter as "
+            "its child; the launcher's few MiB are included in peak tree RSS.",
         ]
     )
 
@@ -173,15 +178,16 @@ def _machine_section() -> str:
     return "\n".join(["## Machine", "", "| | |", "|---|---|", *rows])
 
 
-def _summary_section(results: list[RunResult]) -> str:
+def summary_section(results: list[RunResult]) -> str:
     by_workers: dict[int, list[RunResult]] = {}
     for result in results:
         by_workers.setdefault(result.workers, []).append(result)
-    baseline = statistics.median(r.seconds for r in next(iter(by_workers.values())))
+    single = by_workers.get(1)
+    baseline = statistics.median(r.seconds for r in single) if single else None
     lines = [
         "## Summary",
         "",
-        "| workers | min s | median s | max s | speedup (median) "
+        "| workers | min s | median s | max s | speedup vs 1 worker "
         "| median peak tree RSS MiB | max process peak MiB |",
         "|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -190,9 +196,10 @@ def _summary_section(results: list[RunResult]) -> str:
         median = statistics.median(seconds)
         tree = statistics.median(r.peak_tree_bytes for r in runs) / MIB
         process = max(r.peak_process_bytes for r in runs) / MIB
+        speedup = f"{baseline / median:.2f}x" if baseline else "n/a"
         lines.append(
             f"| {workers} | {min(seconds):.2f} | {median:.2f} | {max(seconds):.2f} "
-            f"| {baseline / median:.2f}x | {tree:.1f} | {process:.1f} |"
+            f"| {speedup} | {tree:.1f} | {process:.1f} |"
         )
     identical = "yes" if outputs_identical(results) else "**NO**"
     lines += ["", f"Output files identical across all runs: {identical}."]

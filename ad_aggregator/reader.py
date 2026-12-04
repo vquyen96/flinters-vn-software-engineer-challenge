@@ -3,17 +3,20 @@
 import csv
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from operator import itemgetter
 from pathlib import Path
 from typing import BinaryIO
 
-from ad_aggregator.models import CENTS_PER_DOLLAR, CampaignTotals, ChunkResult, MalformedReason
+from ad_aggregator.models import CENTS_PER_DOLLAR, CampaignTotals, MalformedReason, RangeResult
 
 REQUIRED_COLUMNS = ("campaign_id", "date", "impressions", "clicks", "spend", "conversions")
 PARSED_COLUMNS = ("campaign_id", "impressions", "clicks", "spend", "conversions")
 """Columns whose values are read; `date` must exist in the header but is never read."""
 UTF8_BOM = b"\xef\xbb\xbf"
 LINE_ENDINGS = b"\r\n"
+MAX_LINE_BYTES = 1024 * 1024
+"""Lines are read in pieces of at most this size, so memory stays bounded on any input."""
 MAX_SPEND_DECIMALS = 2
 
 Record = tuple[bytes, int, int, int, int]
@@ -40,6 +43,8 @@ class ColumnLayout:
         duplicated = [name for name in REQUIRED_COLUMNS if columns.count(name) > 1]
         if duplicated:
             raise InputFormatError(f"duplicated required columns: {', '.join(duplicated)}")
+        if not columns[-1]:
+            raise InputFormatError("header ends with a comma, so its last column has no name")
         return cls(tuple(columns.index(name) for name in REQUIRED_COLUMNS), len(columns))
 
     def position(self, name: str) -> int:
@@ -56,11 +61,15 @@ class CsvHeader:
 def read_header(path: Path) -> CsvHeader:
     """Read the header line and map the required columns by name."""
     with path.open("rb") as file:
-        raw = file.readline()
+        raw = file.readline(MAX_LINE_BYTES)
     if not raw:
         raise InputFormatError(f"{path} is empty")
-    text = raw.removeprefix(UTF8_BOM).rstrip(LINE_ENDINGS).decode("utf-8", errors="replace")
-    columns = [column.strip() for column in text.split(",")]
+    if _is_truncated(raw):
+        raise InputFormatError(f"no line break in the first {MAX_LINE_BYTES:,} bytes of {path}")
+    fields = split_quoted(raw.removeprefix(UTF8_BOM).rstrip(LINE_ENDINGS))
+    if fields is None:
+        raise InputFormatError("header has invalid quoting")
+    columns = [field.decode("utf-8", errors="replace").strip() for field in fields]
     return CsvHeader(ColumnLayout.from_columns(columns), len(raw))
 
 
@@ -108,10 +117,10 @@ class RecordParser:
     numbers padded with whitespace take a slower path only when the fast checks fail.
     """
 
-    __slots__ = ("_pick_parsed", "_width")
+    __slots__ = ("_select_fields", "_width")
 
     def __init__(self, layout: ColumnLayout) -> None:
-        self._pick_parsed = itemgetter(*(layout.position(name) for name in PARSED_COLUMNS))
+        self._select_fields = itemgetter(*(layout.position(name) for name in PARSED_COLUMNS))
         self._width = layout.width
 
     def parse(self, line: bytes) -> Record | MalformedReason:
@@ -121,11 +130,11 @@ class RecordParser:
             return MalformedReason.INVALID_QUOTING
         if len(fields) != self._width:
             return MalformedReason.WRONG_COLUMN_COUNT
-        campaign_id, impressions, clicks, spend, conversions = self._pick_parsed(fields)
+        campaign_id, impressions, clicks, spend, conversions = self._select_fields(fields)
         if not (impressions.isdigit() and clicks.isdigit() and conversions.isdigit()):
             counts = strip_counts(impressions, clicks, conversions)
             if counts is None:
-                return MalformedReason.INVALID_COUNT
+                return MalformedReason.INVALID_INTEGER
             impressions, clicks, conversions = counts
         spend_cents = parse_cents(spend)
         if spend_cents is None:
@@ -135,19 +144,42 @@ class RecordParser:
         return campaign_id, int(impressions), int(clicks), spend_cents, int(conversions)
 
 
-def aggregate_range(path: Path, start: int, end: int, layout: ColumnLayout) -> ChunkResult:
-    """Aggregate every line whose first byte lies in [start, end)."""
-    result = ChunkResult()
+def aggregate_range(path: Path, start: int, end: int, layout: ColumnLayout) -> RangeResult:
+    """Aggregate every line whose first byte lies in [start, end).
+
+    start must be at or after the header's data_start, otherwise the header line is
+    read as a data row.
+    """
+    result = RangeResult()
     parser = RecordParser(layout)
     with path.open("rb") as file:
         position = _align_to_line_start(file, start)
-        for line in file:
+        for line in iter(partial(file.readline, MAX_LINE_BYTES), b""):
             if position >= end:
                 break
             position += len(line)
-            result.line_count += 1
-            _consume_line(result, parser, line.rstrip(LINE_ENDINGS))
+            result.lines_read += 1
+            if len(line) == MAX_LINE_BYTES and not line.endswith(b"\n"):
+                position += _skip_rest_of_line(file)
+                result.record_malformed(MalformedReason.LINE_TOO_LONG, line)
+            else:
+                _consume_line(result, parser, line.rstrip(LINE_ENDINGS))
     return result
+
+
+def _is_truncated(line: bytes) -> bool:
+    """True when readline stopped at MAX_LINE_BYTES before reaching the line break."""
+    return len(line) == MAX_LINE_BYTES and not line.endswith(b"\n")
+
+
+def _skip_rest_of_line(file: BinaryIO) -> int:
+    """Read past the next line break in bounded pieces; return the number of bytes skipped."""
+    skipped = 0
+    while piece := file.readline(MAX_LINE_BYTES):
+        skipped += len(piece)
+        if piece.endswith(b"\n"):
+            break
+    return skipped
 
 
 def _align_to_line_start(file: BinaryIO, start: int) -> int:
@@ -155,15 +187,16 @@ def _align_to_line_start(file: BinaryIO, start: int) -> int:
     if start == 0:
         return 0
     file.seek(start - 1)
-    return start - 1 + len(file.readline())
+    return start - 1 + _skip_rest_of_line(file)
 
 
-def _consume_line(result: ChunkResult, parser: RecordParser, line: bytes) -> None:
-    if not line:
-        return
+def _consume_line(result: RangeResult, parser: RecordParser, line: bytes) -> None:
     record = parser.parse(line)
     if isinstance(record, MalformedReason):
-        result.record_malformed(record, line)
+        if line.strip():
+            result.record_malformed(record, line)
+        else:
+            result.blank_lines += 1
         return
     campaign_id, impressions, clicks, spend_cents, conversions = record
     totals = result.totals.get(campaign_id)

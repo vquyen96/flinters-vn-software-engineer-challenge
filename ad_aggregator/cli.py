@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from collections.abc import Sequence
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from ad_aggregator.engine import aggregate_file
@@ -27,6 +28,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run(args.input, args.output, args.workers)
     except (InputFormatError, OSError) as error:
         logger.error("%s", error)
+        return EXIT_FAILURE
+    except (BrokenProcessPool, MemoryError) as error:
+        logger.error("aggregation aborted: %s", type(error).__name__)
         return EXIT_FAILURE
     except KeyboardInterrupt:
         logger.error("interrupted")
@@ -65,12 +69,12 @@ def run(input_path: Path, output_dir: Path, workers: int) -> int:
 
 
 def log_summary(result: AggregationResult) -> None:
-    malformed_rows = result.malformed.total()
     logger.info(
-        "processed %d data lines: %d valid rows, %d malformed rows, %d campaigns",
-        result.line_count,
+        "read %d data lines: %d valid, %d malformed, %d blank; %d campaigns",
+        result.lines_read,
         result.valid_rows,
-        malformed_rows,
+        result.malformed.total(),
+        result.blank_lines,
         len(result.campaigns),
     )
     for reason, count in result.malformed.most_common():
@@ -80,7 +84,6 @@ def log_summary(result: AggregationResult) -> None:
 
 
 def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value}")
-    return number
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value!r}")
+    return int(value)

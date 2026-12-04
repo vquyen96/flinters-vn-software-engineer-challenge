@@ -1,5 +1,7 @@
 """Split the file into byte ranges, aggregate them in parallel and merge the results."""
 
+import logging
+import sys
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -10,48 +12,62 @@ from ad_aggregator.models import (
     MAX_MALFORMED_SAMPLES,
     AggregationResult,
     CampaignTotals,
-    ChunkResult,
+    RangeResult,
 )
 from ad_aggregator.reader import ColumnLayout, aggregate_range, read_header
 
 ByteRange = tuple[int, int]
 
-DEFAULT_MIN_CHUNK_BYTES = 16 * 1024 * 1024
+DEFAULT_MIN_RANGE_BYTES = 16 * 1024 * 1024
 HEADER_LINES = 1
+WINDOWS_MAX_WORKERS = 61
+"""ProcessPoolExecutor refuses more workers than this on Windows."""
+
+logger = logging.getLogger(__name__)
 
 
 def aggregate_file(
-    path: Path, workers: int, min_chunk_bytes: int = DEFAULT_MIN_CHUNK_BYTES
+    path: Path, workers: int, min_range_bytes: int = DEFAULT_MIN_RANGE_BYTES
 ) -> AggregationResult:
     """Aggregate a whole CSV file, using up to `workers` processes."""
     header = read_header(path)
-    ranges = plan_ranges(header.data_start, path.stat().st_size, workers, min_chunk_bytes)
+    size = path.stat().st_size
+    ranges = plan_ranges(header.data_start, size, limit_workers(workers), min_range_bytes)
     return merge_results(_run_ranges(path, ranges, header.layout))
 
 
-def plan_ranges(start: int, end: int, workers: int, min_chunk_bytes: int) -> list[ByteRange]:
+def limit_workers(requested: int) -> int:
+    """Cap the worker count at what the platform's process pool accepts."""
+    if sys.platform == "win32" and requested > WINDOWS_MAX_WORKERS:
+        logger.warning("using %d workers, the maximum on Windows", WINDOWS_MAX_WORKERS)
+        return WINDOWS_MAX_WORKERS
+    return requested
+
+
+def plan_ranges(start: int, end: int, workers: int, min_range_bytes: int) -> list[ByteRange]:
     """Cut [start, end) into equal byte ranges; workers re-align them to line starts."""
     size = end - start
     if size <= 0:
         return []
-    count = max(1, min(workers, size // min_chunk_bytes))
+    count = max(1, min(workers, size // min_range_bytes))
     bounds = [start + size * index // count for index in range(count + 1)]
     return list(pairwise(bounds))
 
 
-def merge_results(chunks: Iterable[ChunkResult]) -> AggregationResult:
-    """Combine chunk results given in file order."""
+def merge_results(results: Iterable[RangeResult]) -> AggregationResult:
+    """Combine range results given in file order."""
     merged = AggregationResult()
-    for chunk in chunks:
-        _merge_samples(merged, chunk, HEADER_LINES + merged.line_count)
-        _merge_totals(merged.campaigns, chunk.totals)
-        merged.line_count += chunk.line_count
-        merged.valid_rows += chunk.valid_rows
-        merged.malformed.update(chunk.malformed)
+    for result in results:
+        _merge_samples(merged, result, HEADER_LINES + merged.lines_read)
+        _merge_totals(merged.campaigns, result.totals)
+        merged.lines_read += result.lines_read
+        merged.valid_rows += result.valid_rows
+        merged.blank_lines += result.blank_lines
+        merged.malformed.update(result.malformed)
     return merged
 
 
-def _run_ranges(path: Path, ranges: list[ByteRange], layout: ColumnLayout) -> list[ChunkResult]:
+def _run_ranges(path: Path, ranges: list[ByteRange], layout: ColumnLayout) -> list[RangeResult]:
     if len(ranges) <= 1:
         return [aggregate_range(path, start, end, layout) for start, end in ranges]
     starts = [start for start, _ in ranges]
@@ -67,9 +83,9 @@ def _merge_totals(target: dict[str, CampaignTotals], source: dict[bytes, Campaig
         target.setdefault(campaign_id, CampaignTotals()).merge(totals)
 
 
-def _merge_samples(merged: AggregationResult, chunk: ChunkResult, lines_before: int) -> None:
+def _merge_samples(merged: AggregationResult, result: RangeResult, lines_before: int) -> None:
     room = MAX_MALFORMED_SAMPLES - len(merged.samples)
     merged.samples.extend(
         replace(sample, line_number=lines_before + sample.line_number)
-        for sample in chunk.samples[:room]
+        for sample in result.samples[:room]
     )
