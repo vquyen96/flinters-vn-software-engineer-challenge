@@ -3,7 +3,9 @@ import subprocess
 import sys
 import time
 
-from scripts.benchmark import MemoryPeaks, RunResult, outputs_identical
+import pytest
+
+from scripts.benchmark import MemoryPeaks, RunResult, outputs_identical, parse_args, summary_section
 from scripts.process_memory import ProcessMemory, default_probe, descendants, tree_memory
 
 ALLOCATION_BYTES = 64 * 1024 * 1024
@@ -30,6 +32,29 @@ def test_outputs_identical_compares_digests() -> None:
 
     assert outputs_identical([first, second])
     assert not outputs_identical([first, RunResult(2, 2, 1.0, 0, 0, "b")])
+
+
+def test_parse_args_rejects_repeat_below_one() -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        parse_args(["--input", "data.csv", "--repeat", "0"])
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("workers", "expected"),
+    [
+        ((4, 1), ["| 4 | 2.00 | 2.00 | 2.00 | 4.00x |", "| 1 | 8.00 | 8.00 | 8.00 | 1.00x |"]),
+        ((4,), ["| 4 | 2.00 | 2.00 | 2.00 | n/a |"]),
+    ],
+    ids=["against-one-worker", "without-one-worker"],
+)
+def test_summary_speedup_is_relative_to_one_worker(
+    workers: tuple[int, ...], expected: list[str]
+) -> None:
+    runs = [RunResult(count, 1, 8.0 / count, 0, 0, "a") for count in workers]
+    rows = [line for line in summary_section(runs).splitlines() if line.startswith("| ")]
+
+    assert [row[: len(prefix)] for row, prefix in zip(rows[1:], expected, strict=True)] == expected
 
 
 def test_tree_memory_sums_the_child_subtree() -> None:
