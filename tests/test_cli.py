@@ -6,7 +6,7 @@ import pytest
 
 from ad_aggregator.cli import EXIT_FAILURE, EXIT_OK, main
 from ad_aggregator.models import MalformedReason
-from tests.conftest import CsvWriter
+from tests.helpers import CsvWriter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 

@@ -12,7 +12,7 @@ from ad_aggregator.reader import (
     parse_cents,
     read_header,
 )
-from tests.conftest import HEADER, CsvWriter
+from tests.helpers import HEADER, CsvWriter
 
 STANDARD_PARSER = RecordParser(ColumnLayout.from_columns(REQUIRED_COLUMNS))
 SHUFFLED_HEADER = "spend,note,campaign_id,conversions,date,clicks,impressions"
@@ -46,19 +46,10 @@ def test_parse_cents(value: bytes, expected: int | None) -> None:
     assert parse_cents(value) == expected
 
 
-def test_record_parser_valid_row() -> None:
-    assert STANDARD_PARSER.parse(b"CMP001,2025-01-01,12000,300,45.50,12") == (
-        b"CMP001",
-        12000,
-        300,
-        4550,
-        12,
-    )
-
-
 @pytest.mark.parametrize(
     ("line", "record"),
     [
+        (b"CMP001,2025-01-01,12000,300,45.50,12", (b"CMP001", 12000, 300, 4550, 12)),
         (b"CMP001,not a date,10,2,1.00,1", (b"CMP001", 10, 2, 100, 1)),
         (b"CMP001,,10,2,1.00,1", (b"CMP001", 10, 2, 100, 1)),
         (b"CMP001,2025-01-01,1,2,1.00,1", (b"CMP001", 1, 2, 100, 1)),
@@ -68,6 +59,7 @@ def test_record_parser_valid_row() -> None:
         (b" CMP001 ,2025-01-01,10,2,1.00,1", (b" CMP001 ", 10, 2, 100, 1)),
     ],
     ids=[
+        "plain",
         "any-date",
         "empty-date",
         "clicks-above-impressions",
