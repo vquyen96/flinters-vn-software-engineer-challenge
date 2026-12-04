@@ -1,9 +1,12 @@
+import logging
 import subprocess
 import sys
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
 
+from ad_aggregator import cli
 from ad_aggregator.cli import EXIT_FAILURE, EXIT_OK, main
 from ad_aggregator.models import MalformedReason
 from tests.helpers import CsvWriter
@@ -52,6 +55,16 @@ def test_main_logs_malformed_rows_and_continues(
     assert "line 7" in caplog.text
 
 
+def test_main_treats_whitespace_only_lines_as_blank(
+    write_csv: CsvWriter, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    path = write_csv([*SAMPLE_ROWS, "", "   ", "\t"])
+
+    assert main(["--input", str(path), "--output", str(tmp_path / "out")]) == EXIT_OK
+    assert "read 8 data lines: 5 valid, 0 malformed, 3 blank; 3 campaigns" in caplog.text
+
+
 def test_main_merges_campaign_ids_differing_only_by_quotes_or_whitespace(
     write_csv: CsvWriter, tmp_path: Path
 ) -> None:
@@ -94,10 +107,33 @@ def test_main_fails_without_valid_rows_and_writes_nothing(
     assert not output.exists()
 
 
-def test_main_rejects_non_positive_workers(write_csv: CsvWriter, tmp_path: Path) -> None:
+@pytest.mark.parametrize("error", [BrokenProcessPool("worker died"), MemoryError()])
+def test_main_reports_aborted_aggregation_without_traceback(
+    write_csv: CsvWriter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    def fail(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr(cli, "aggregate_file", fail)
+
+    assert main(["--input", str(write_csv(SAMPLE_ROWS)), "--output", str(tmp_path)]) == EXIT_FAILURE
+    assert f"aggregation aborted: {type(error).__name__}" in caplog.text
+
+
+@pytest.mark.parametrize("workers", ["0", "-3", "abc"])
+def test_main_rejects_non_positive_workers(
+    write_csv: CsvWriter, tmp_path: Path, capsys: pytest.CaptureFixture[str], workers: str
+) -> None:
+    arguments = ["--input", str(write_csv(SAMPLE_ROWS)), "--output", str(tmp_path)]
     with pytest.raises(SystemExit) as exit_info:
-        main(["--input", str(write_csv(SAMPLE_ROWS)), "--output", str(tmp_path), "--workers", "0"])
+        main([*arguments, "--workers", workers])
+
     assert exit_info.value.code == 2
+    assert f"must be a positive integer, got '{workers}'" in capsys.readouterr().err
 
 
 def test_script_entry_point_runs(write_csv: CsvWriter, tmp_path: Path) -> None:

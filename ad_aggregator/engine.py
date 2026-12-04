@@ -1,5 +1,7 @@
 """Split the file into byte ranges, aggregate them in parallel and merge the results."""
 
+import logging
+import sys
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -18,6 +20,10 @@ ByteRange = tuple[int, int]
 
 DEFAULT_MIN_RANGE_BYTES = 16 * 1024 * 1024
 HEADER_LINES = 1
+WINDOWS_MAX_WORKERS = 61
+"""ProcessPoolExecutor refuses more workers than this on Windows."""
+
+logger = logging.getLogger(__name__)
 
 
 def aggregate_file(
@@ -25,8 +31,17 @@ def aggregate_file(
 ) -> AggregationResult:
     """Aggregate a whole CSV file, using up to `workers` processes."""
     header = read_header(path)
-    ranges = plan_ranges(header.data_start, path.stat().st_size, workers, min_range_bytes)
+    size = path.stat().st_size
+    ranges = plan_ranges(header.data_start, size, limit_workers(workers), min_range_bytes)
     return merge_results(_run_ranges(path, ranges, header.layout))
+
+
+def limit_workers(requested: int) -> int:
+    """Cap the worker count at what the platform's process pool accepts."""
+    if sys.platform == "win32" and requested > WINDOWS_MAX_WORKERS:
+        logger.warning("using %d workers, the maximum on Windows", WINDOWS_MAX_WORKERS)
+        return WINDOWS_MAX_WORKERS
+    return requested
 
 
 def plan_ranges(start: int, end: int, workers: int, min_range_bytes: int) -> list[ByteRange]:
@@ -47,6 +62,7 @@ def merge_results(results: Iterable[RangeResult]) -> AggregationResult:
         _merge_totals(merged.campaigns, result.totals)
         merged.lines_read += result.lines_read
         merged.valid_rows += result.valid_rows
+        merged.blank_lines += result.blank_lines
         merged.malformed.update(result.malformed)
     return merged
 

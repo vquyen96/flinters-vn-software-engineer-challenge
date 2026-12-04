@@ -1,6 +1,21 @@
-from ad_aggregator.engine import aggregate_file, merge_results, plan_ranges
+import pytest
+
+from ad_aggregator import engine
+from ad_aggregator.engine import aggregate_file, limit_workers, merge_results, plan_ranges
 from ad_aggregator.models import CampaignTotals, MalformedReason, RangeResult
 from tests.helpers import CsvWriter
+
+
+@pytest.mark.parametrize(
+    ("platform", "requested", "expected"),
+    [("win32", 100, 61), ("win32", 61, 61), ("linux", 100, 100)],
+)
+def test_limit_workers_respects_the_windows_process_pool_cap(
+    monkeypatch: pytest.MonkeyPatch, platform: str, requested: int, expected: int
+) -> None:
+    monkeypatch.setattr(engine.sys, "platform", platform)
+
+    assert limit_workers(requested) == expected
 
 
 def test_plan_ranges_covers_span_without_gaps() -> None:
@@ -24,13 +39,14 @@ def test_merge_results_sums_totals_and_renumbers_samples() -> None:
         totals={b" A\t": CampaignTotals(5, 2, 50, 0), b"B": CampaignTotals(1, 0, 0, 0)},
         lines_read=2,
         valid_rows=1,
+        blank_lines=1,
     )
     second.record_malformed(MalformedReason.INVALID_INTEGER, b"bad")
 
     merged = merge_results([first, second])
 
     assert merged.campaigns == {"A": CampaignTotals(15, 3, 150, 1), "B": CampaignTotals(1)}
-    assert (merged.lines_read, merged.valid_rows) == (5, 3)
+    assert (merged.lines_read, merged.valid_rows, merged.blank_lines) == (5, 3, 1)
     assert merged.malformed == {
         MalformedReason.INVALID_SPEND: 1,
         MalformedReason.INVALID_INTEGER: 1,

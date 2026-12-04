@@ -13,6 +13,7 @@ CENTS_PER_DOLLAR = 100
 class MalformedReason(StrEnum):
     """Why a data row could not be read unambiguously and was skipped."""
 
+    LINE_TOO_LONG = "line too long"
     INVALID_QUOTING = "invalid quoting"
     WRONG_COLUMN_COUNT = "wrong column count"
     INVALID_CAMPAIGN_ID = "empty or non-UTF-8 campaign_id"
@@ -77,6 +78,7 @@ class RangeResult:
     totals: dict[bytes, CampaignTotals] = field(default_factory=dict)
     lines_read: int = 0
     valid_rows: int = 0
+    blank_lines: int = 0
     malformed: Counter[MalformedReason] = field(default_factory=Counter)
     samples: list[MalformedSample] = field(default_factory=list)
 
@@ -94,5 +96,6 @@ class AggregationResult:
     campaigns: dict[str, CampaignTotals] = field(default_factory=dict)
     lines_read: int = 0
     valid_rows: int = 0
+    blank_lines: int = 0
     malformed: Counter[MalformedReason] = field(default_factory=Counter)
     samples: list[MalformedSample] = field(default_factory=list)
