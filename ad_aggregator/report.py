@@ -13,7 +13,7 @@ CTR_FILENAME = "top10_ctr.csv"
 CPA_FILENAME = "top10_cpa.csv"
 CTR_DECIMALS = 4
 MONEY_DECIMALS = 2
-COLUMNS = (
+OUTPUT_COLUMNS = (
     "campaign_id",
     "total_impressions",
     "total_clicks",
@@ -36,7 +36,7 @@ def top_by_ctr(
         for name, totals in campaigns.items()
         if (ctr := totals.ctr) is not None
     )
-    return _lowest(scored, limit)
+    return _smallest(scored, limit)
 
 
 def top_by_cpa(
@@ -46,7 +46,7 @@ def top_by_cpa(
     scored = (
         (cpa, name, totals) for name, totals in campaigns.items() if (cpa := totals.cpa) is not None
     )
-    return _lowest(scored, limit)
+    return _smallest(scored, limit)
 
 
 def format_fixed(value: Fraction, decimals: int) -> str:
@@ -86,7 +86,7 @@ def write_reports(output_dir: Path, campaigns: Mapping[str, CampaignTotals]) -> 
 def write_csv(path: Path, ranked: list[RankedCampaign]) -> None:
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
-        writer.writerow(COLUMNS)
+        writer.writerow(OUTPUT_COLUMNS)
         writer.writerows(to_row(name, totals) for name, totals in ranked)
 
 
@@ -94,6 +94,6 @@ def _format_optional(value: Fraction | None, decimals: int) -> str:
     return "" if value is None else format_fixed(value, decimals)
 
 
-def _lowest(scored: Iterable[ScoredCampaign], limit: int) -> list[RankedCampaign]:
+def _smallest(scored: Iterable[ScoredCampaign], limit: int) -> list[RankedCampaign]:
     best = heapq.nsmallest(limit, scored, key=lambda entry: (entry[0], entry[1]))
     return [(name, totals) for _, name, totals in best]

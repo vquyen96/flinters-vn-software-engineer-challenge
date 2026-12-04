@@ -7,7 +7,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import BinaryIO
 
-from ad_aggregator.models import CENTS_PER_DOLLAR, CampaignTotals, ChunkResult, MalformedReason
+from ad_aggregator.models import CENTS_PER_DOLLAR, CampaignTotals, MalformedReason, RangeResult
 
 REQUIRED_COLUMNS = ("campaign_id", "date", "impressions", "clicks", "spend", "conversions")
 PARSED_COLUMNS = ("campaign_id", "impressions", "clicks", "spend", "conversions")
@@ -108,10 +108,10 @@ class RecordParser:
     numbers padded with whitespace take a slower path only when the fast checks fail.
     """
 
-    __slots__ = ("_pick_parsed", "_width")
+    __slots__ = ("_select_fields", "_width")
 
     def __init__(self, layout: ColumnLayout) -> None:
-        self._pick_parsed = itemgetter(*(layout.position(name) for name in PARSED_COLUMNS))
+        self._select_fields = itemgetter(*(layout.position(name) for name in PARSED_COLUMNS))
         self._width = layout.width
 
     def parse(self, line: bytes) -> Record | MalformedReason:
@@ -121,11 +121,11 @@ class RecordParser:
             return MalformedReason.INVALID_QUOTING
         if len(fields) != self._width:
             return MalformedReason.WRONG_COLUMN_COUNT
-        campaign_id, impressions, clicks, spend, conversions = self._pick_parsed(fields)
+        campaign_id, impressions, clicks, spend, conversions = self._select_fields(fields)
         if not (impressions.isdigit() and clicks.isdigit() and conversions.isdigit()):
             counts = strip_counts(impressions, clicks, conversions)
             if counts is None:
-                return MalformedReason.INVALID_COUNT
+                return MalformedReason.INVALID_INTEGER
             impressions, clicks, conversions = counts
         spend_cents = parse_cents(spend)
         if spend_cents is None:
@@ -135,9 +135,9 @@ class RecordParser:
         return campaign_id, int(impressions), int(clicks), spend_cents, int(conversions)
 
 
-def aggregate_range(path: Path, start: int, end: int, layout: ColumnLayout) -> ChunkResult:
+def aggregate_range(path: Path, start: int, end: int, layout: ColumnLayout) -> RangeResult:
     """Aggregate every line whose first byte lies in [start, end)."""
-    result = ChunkResult()
+    result = RangeResult()
     parser = RecordParser(layout)
     with path.open("rb") as file:
         position = _align_to_line_start(file, start)
@@ -145,7 +145,7 @@ def aggregate_range(path: Path, start: int, end: int, layout: ColumnLayout) -> C
             if position >= end:
                 break
             position += len(line)
-            result.line_count += 1
+            result.lines_read += 1
             _consume_line(result, parser, line.rstrip(LINE_ENDINGS))
     return result
 
@@ -158,7 +158,7 @@ def _align_to_line_start(file: BinaryIO, start: int) -> int:
     return start - 1 + len(file.readline())
 
 
-def _consume_line(result: ChunkResult, parser: RecordParser, line: bytes) -> None:
+def _consume_line(result: RangeResult, parser: RecordParser, line: bytes) -> None:
     if not line:
         return
     record = parser.parse(line)

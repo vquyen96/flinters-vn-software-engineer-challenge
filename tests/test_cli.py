@@ -48,7 +48,7 @@ def test_main_logs_malformed_rows_and_continues(
     exit_code = main(["--input", str(path), "--output", str(tmp_path / "out")])
 
     assert exit_code == EXIT_OK
-    assert f"skipped 1 rows: {MalformedReason.INVALID_COUNT}" in caplog.text
+    assert f"skipped 1 rows: {MalformedReason.INVALID_INTEGER}" in caplog.text
     assert "line 7" in caplog.text
 
 

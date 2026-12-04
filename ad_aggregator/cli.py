@@ -68,7 +68,7 @@ def log_summary(result: AggregationResult) -> None:
     malformed_rows = result.malformed.total()
     logger.info(
         "processed %d data lines: %d valid rows, %d malformed rows, %d campaigns",
-        result.line_count,
+        result.lines_read,
         result.valid_rows,
         malformed_rows,
         len(result.campaigns),

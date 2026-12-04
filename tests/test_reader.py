@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ad_aggregator.models import CampaignTotals, ChunkResult, MalformedReason
+from ad_aggregator.models import CampaignTotals, MalformedReason, RangeResult
 from ad_aggregator.reader import (
     REQUIRED_COLUMNS,
     ColumnLayout,
@@ -18,7 +18,7 @@ STANDARD_PARSER = RecordParser(ColumnLayout.from_columns(REQUIRED_COLUMNS))
 SHUFFLED_HEADER = "spend,note,campaign_id,conversions,date,clicks,impressions"
 
 
-def _aggregate_whole(path: Path) -> ChunkResult:
+def _aggregate_whole(path: Path) -> RangeResult:
     header = read_header(path)
     return aggregate_range(path, header.data_start, path.stat().st_size, header.layout)
 
@@ -88,11 +88,11 @@ def test_record_parser_accepts_unambiguous_rows(line: bytes, record: tuple[objec
         (b'"CMP001"x,2025-01-01,1,1,1.00,1', MalformedReason.INVALID_QUOTING),
         (b"CMP001,2025-01-01,1,1,1.00", MalformedReason.WRONG_COLUMN_COUNT),
         (b"CMP001,2025-01-01,1,1,1.00,1,extra", MalformedReason.WRONG_COLUMN_COUNT),
-        (b"CMP001,2025-01-01,-1,0,1.00,1", MalformedReason.INVALID_COUNT),
-        (b"CMP001,2025-01-01,+1,0,1.00,1", MalformedReason.INVALID_COUNT),
-        (b"CMP001,2025-01-01,1 0,0,1.00,1", MalformedReason.INVALID_COUNT),
-        (b"CMP001,2025-01-01,1,x,1.00,1", MalformedReason.INVALID_COUNT),
-        (b"CMP001,2025-01-01,1,1,1.00,", MalformedReason.INVALID_COUNT),
+        (b"CMP001,2025-01-01,-1,0,1.00,1", MalformedReason.INVALID_INTEGER),
+        (b"CMP001,2025-01-01,+1,0,1.00,1", MalformedReason.INVALID_INTEGER),
+        (b"CMP001,2025-01-01,1 0,0,1.00,1", MalformedReason.INVALID_INTEGER),
+        (b"CMP001,2025-01-01,1,x,1.00,1", MalformedReason.INVALID_INTEGER),
+        (b"CMP001,2025-01-01,1,1,1.00,", MalformedReason.INVALID_INTEGER),
         (b"CMP001,2025-01-01,1,1,1.001,1", MalformedReason.INVALID_SPEND),
         (b"CMP001,2025-01-01,1,1, -1.00,1", MalformedReason.INVALID_SPEND),
         (b"CMP001,2025-01-01,1,1,1 .00,1", MalformedReason.INVALID_SPEND),
@@ -179,7 +179,7 @@ def test_aggregate_range_sums_valid_rows(write_csv: CsvWriter, newline: str) -> 
         b"CMP001": CampaignTotals(26000, 640, 9370, 12),
         b"CMP002": CampaignTotals(8000, 120, 2800, 4),
     }
-    assert (result.line_count, result.valid_rows) == (3, 3)
+    assert (result.lines_read, result.valid_rows) == (3, 3)
 
 
 def test_aggregate_range_follows_header_layout(write_csv: CsvWriter) -> None:
@@ -215,11 +215,11 @@ def test_aggregate_range_counts_malformed_and_skips_blank_lines(write_csv: CsvWr
 
     assert result.valid_rows == 1
     assert result.malformed == {
-        MalformedReason.INVALID_COUNT: 1,
+        MalformedReason.INVALID_INTEGER: 1,
         MalformedReason.INVALID_CAMPAIGN_ID: 2,
     }
     assert [(s.line_number, s.reason) for s in result.samples] == [
-        (3, MalformedReason.INVALID_COUNT),
+        (3, MalformedReason.INVALID_INTEGER),
         (4, MalformedReason.INVALID_CAMPAIGN_ID),
         (5, MalformedReason.INVALID_CAMPAIGN_ID),
     ]
@@ -249,7 +249,7 @@ def test_every_split_point_processes_each_line_once(tmp_path: Path, trailing_new
     for split in range(start, end + 1):
         first = aggregate_range(path, start, split, layout)
         second = aggregate_range(path, split, end, layout)
-        assert first.line_count + second.line_count == len(rows)
+        assert first.lines_read + second.lines_read == len(rows)
         assert first.valid_rows + second.valid_rows == whole.valid_rows
         merged = {key: CampaignTotals() for key in whole.totals}
         for part in (first, second):

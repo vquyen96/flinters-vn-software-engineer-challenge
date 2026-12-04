@@ -16,7 +16,7 @@ class MalformedReason(StrEnum):
     INVALID_QUOTING = "invalid quoting"
     WRONG_COLUMN_COUNT = "wrong column count"
     INVALID_CAMPAIGN_ID = "empty or non-UTF-8 campaign_id"
-    INVALID_COUNT = "impressions, clicks or conversions not a non-negative integer"
+    INVALID_INTEGER = "impressions, clicks or conversions not a non-negative integer"
     INVALID_SPEND = "spend not a non-negative amount with at most two decimals"
 
 
@@ -67,7 +67,7 @@ class MalformedSample:
 
 
 @dataclass(slots=True)
-class ChunkResult:
+class RangeResult:
     """What one worker found in its byte range.
 
     Totals are keyed by the raw campaign_id bytes (surrounding whitespace included);
@@ -75,7 +75,7 @@ class ChunkResult:
     """
 
     totals: dict[bytes, CampaignTotals] = field(default_factory=dict)
-    line_count: int = 0
+    lines_read: int = 0
     valid_rows: int = 0
     malformed: Counter[MalformedReason] = field(default_factory=Counter)
     samples: list[MalformedSample] = field(default_factory=list)
@@ -84,7 +84,7 @@ class ChunkResult:
         self.malformed[reason] += 1
         if len(self.samples) < MAX_MALFORMED_SAMPLES:
             text = line[:MAX_SAMPLE_BYTES].decode("utf-8", errors="replace")
-            self.samples.append(MalformedSample(self.line_count, reason, text))
+            self.samples.append(MalformedSample(self.lines_read, reason, text))
 
 
 @dataclass(slots=True)
@@ -92,7 +92,7 @@ class AggregationResult:
     """Merged outcome of a whole file; sample line numbers are file-global."""
 
     campaigns: dict[str, CampaignTotals] = field(default_factory=dict)
-    line_count: int = 0
+    lines_read: int = 0
     valid_rows: int = 0
     malformed: Counter[MalformedReason] = field(default_factory=Counter)
     samples: list[MalformedSample] = field(default_factory=list)
