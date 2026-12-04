@@ -1,0 +1,54 @@
+from ad_aggregator.engine import aggregate_file, merge_results, plan_ranges
+from ad_aggregator.models import CampaignTotals, ChunkResult, MalformedReason
+from tests.conftest import CsvWriter
+
+
+def test_plan_ranges_covers_span_without_gaps() -> None:
+    ranges = plan_ranges(10, 110, workers=3, min_chunk_bytes=1)
+
+    assert ranges == [(10, 43), (43, 76), (76, 110)]
+
+
+def test_plan_ranges_uses_one_range_for_small_input() -> None:
+    assert plan_ranges(10, 110, workers=8, min_chunk_bytes=1000) == [(10, 110)]
+
+
+def test_plan_ranges_is_empty_without_data() -> None:
+    assert plan_ranges(50, 50, workers=4, min_chunk_bytes=1) == []
+
+
+def test_merge_results_sums_totals_and_renumbers_samples() -> None:
+    first = ChunkResult(totals={b"A": CampaignTotals(10, 1, 100, 1)}, line_count=3, valid_rows=2)
+    first.malformed[MalformedReason.INVALID_SPEND] = 1
+    second = ChunkResult(
+        totals={b" A\t": CampaignTotals(5, 2, 50, 0), b"B": CampaignTotals(1, 0, 0, 0)},
+        line_count=2,
+        valid_rows=1,
+    )
+    second.record_malformed(MalformedReason.INVALID_COUNT, b"bad")
+
+    merged = merge_results([first, second])
+
+    assert merged.campaigns == {"A": CampaignTotals(15, 3, 150, 1), "B": CampaignTotals(1)}
+    assert (merged.line_count, merged.valid_rows) == (5, 3)
+    assert merged.malformed == {
+        MalformedReason.INVALID_SPEND: 1,
+        MalformedReason.INVALID_COUNT: 1,
+    }
+    assert [sample.line_number for sample in merged.samples] == [6]
+
+
+def test_parallel_and_sequential_results_match(write_csv: CsvWriter) -> None:
+    rows = [
+        f"CMP{i % 7:03d},2025-02-{i % 28 + 1:02d},{1000 + i},{i % 90},{i}.{i % 10},{i % 5}"
+        for i in range(400)
+    ]
+    rows[123] = "CMP001,2025-02-01,1,1,oops,1"
+    path = write_csv(rows)
+
+    sequential = aggregate_file(path, workers=1)
+    parallel = aggregate_file(path, workers=4, min_chunk_bytes=1)
+
+    assert parallel == sequential
+    assert sequential.valid_rows == 399
+    assert [sample.line_number for sample in sequential.samples] == [125]
